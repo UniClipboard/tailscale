@@ -1645,11 +1645,14 @@ func (ns *Impl) acceptTCP(r *tcp.ForwarderRequest) {
 
 	dialIP := netaddrIPFromNetstackIP(reqDetails.LocalAddress)
 	isTailscaleIP := tsaddr.IsTailscaleIP(dialIP)
-	isLocal := ns.isLocalIP(dialIP) // i.e. not a subnet routed or 4via6 target
+	isLocal := ns.isLocalIP(dialIP)
 
 	dstAddrPort := netip.AddrPortFrom(dialIP, reqDetails.LocalPort)
 
-	isVia := viaRange.Contains(dialIP)
+	// An address assigned to this node can overlap the 4via6 range.
+	// Only non-local destinations in that range use IPv4 forwarding.
+	inViaRange := viaRange.Contains(dialIP)
+	isVia := inViaRange && !isLocal
 	var viaIP netip.Addr
 	if isVia {
 		isTailscaleIP = false
@@ -1812,6 +1815,11 @@ func (ns *Impl) acceptTCP(r *tcp.ForwarderRequest) {
 		// on the host's loopback at that port — reachable via the service IP by
 		// any peer, even one granted access only to the service. Reject with a RST.
 		r.Complete(true) // sends a RST
+		return
+	case inViaRange && isLocal:
+		// An explicit handler can accept local traffic to an overlapping
+		// address. Without one, do not proxy the connection to the host.
+		r.Complete(true)
 		return
 	case isTailscaleIP:
 		dialIP = ipv4Loopback
