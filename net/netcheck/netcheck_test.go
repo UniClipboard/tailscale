@@ -1426,3 +1426,44 @@ func TestRegionLatencyCompare(t *testing.T) {
 		})
 	}
 }
+
+func TestProbePlanDisabledSTUN(t *testing.T) {
+	state := &netmon.State{HaveV4: true, HaveV6: true}
+	for _, tc := range []struct {
+		name string
+		last *Report
+	}{
+		{"initial", nil},
+		{"incremental", &Report{RegionLatency: RegionLatency{1: time.Millisecond}, RegionV6Latency: RegionLatency{1: time.Millisecond}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disabled := &tailcfg.DERPNode{Name: "off", RegionID: 1, STUNPort: -1, IPv4: "192.0.2.1", IPv6: "2001:db8::1"}
+			reg := &tailcfg.DERPRegion{RegionID: 1, Nodes: []*tailcfg.DERPNode{disabled}}
+			dm := &tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{1: reg}}
+			if got := makeProbePlan(dm, state, tc.last, 1); len(got) != 0 {
+				t.Fatalf("disabled STUN left %d sets", len(got))
+			}
+			for _, port := range []int{0, 3479} {
+				enabled := *disabled
+				enabled.Name = "on"
+				enabled.STUNOnly = true
+				enabled.STUNPort = port
+				reg.Nodes = []*tailcfg.DERPNode{disabled, &enabled}
+				got := makeProbePlan(dm, state, tc.last, 1)
+				if len(got) != 2 {
+					t.Fatalf("port %d: missing enabled address family: %v", port, got)
+				}
+				for _, set := range got {
+					if len(set) == 0 {
+						t.Fatal("empty probe set")
+					}
+					for _, p := range set {
+						if p.node != enabled.Name || p.delay <= 0 {
+							t.Fatalf("changed probe or retry delay: %v", p)
+						}
+					}
+				}
+			}
+		})
+	}
+}

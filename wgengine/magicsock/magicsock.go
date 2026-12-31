@@ -1347,10 +1347,6 @@ func (c *Conn) determineEndpoints(ctx context.Context) ([]tailcfg.Endpoint, erro
 	var already map[netip.AddrPort]tailcfg.EndpointType // endpoint -> how it was found
 	var eps []tailcfg.Endpoint                          // unique endpoints
 
-	ipp := func(s string) (ipp netip.AddrPort) {
-		ipp, _ = netip.ParseAddrPort(s)
-		return
-	}
 	addAddr := func(ipp netip.AddrPort, et tailcfg.EndpointType) {
 		if !ipp.IsValid() || (debugOmitLocalAddresses() && et == tailcfg.EndpointLocal) {
 			return
@@ -1433,38 +1429,13 @@ func (c *Conn) determineEndpoints(ctx context.Context) ([]tailcfg.Endpoint, erro
 		addAddr(ep, tailcfg.EndpointExplicitConf)
 	}
 
-	localAddr4 := c.pconn4.LocalAddr()
-	localAddr6 := c.pconn6.LocalAddr()
-	v4Unspec := localAddr4 != nil && localAddr4.IP.IsUnspecified()
-	v6Unspec := localAddr6 != nil && localAddr6.IP.IsUnspecified()
-	if v4Unspec || v6Unspec {
-		ips, loopback, err := netmon.LocalAddresses()
-		if err != nil {
-			return nil, err
-		}
-		if len(ips) == 0 && len(eps) == 0 {
-			// Only include loopback addresses if we have no
-			// interfaces at all to use as endpoints and don't
-			// have a public IPv4 or IPv6 address. This allows
-			// for localhost testing when you're on a plane and
-			// offline, for example.
-			ips = loopback
-		}
-		var port4, port6 uint16
-		if v4Unspec {
-			port4 = c.pconn4.Port()
-		}
-		if v6Unspec {
-			port6 = c.pconn6.Port()
-		}
-		for _, ap := range localEndpointAddrPorts(ips, port4, port6) {
-			addAddr(ap, tailcfg.EndpointLocal)
-		}
+	local, err := c.localEndpoints(len(eps) == 0)
+	if err != nil {
+		return nil, err
 	}
-	if !v4Unspec && localAddr4 != nil && c.pconn4.Port() != 0 {
-		// Our local endpoint is bound to a particular address.
-		// Do not offer addresses on other local interfaces.
-		addAddr(ipp(localAddr4.String()), tailcfg.EndpointLocal)
+
+	for _, ap := range local {
+		addAddr(ap, tailcfg.EndpointLocal)
 	}
 
 	// Note: the endpoints are intentionally returned in priority order,
@@ -1480,6 +1451,55 @@ func (c *Conn) determineEndpoints(ctx context.Context) ([]tailcfg.Endpoint, erro
 	//
 	// Despite this sorting, though, clients since 0.100 haven't relied
 	// on the sorting order for any decisions.
+	return eps, nil
+}
+
+// InitialLocalEndpoints returns bound interface candidates for a direct
+// path before the first netcheck completes. It never reports loopback as a
+// fallback or completes a pending endpoint refresh.
+func (c *Conn) InitialLocalEndpoints() []netip.AddrPort {
+	if !hasUDPTransport || runtime.GOOS == "js" || debugOmitLocalAddresses() || debugAlwaysDERP() || c.onlyTCP443.Load() || c.testOnlyPacketListener != nil {
+		return nil
+	}
+	eps, _ := c.localEndpoints(false)
+	return eps
+}
+
+func (c *Conn) localEndpoints(allowLoopback bool) ([]netip.AddrPort, error) {
+	var eps []netip.AddrPort
+	localAddr4 := c.pconn4.LocalAddr()
+	localAddr6 := c.pconn6.LocalAddr()
+	v4Unspec := localAddr4 != nil && localAddr4.IP.IsUnspecified()
+	v6Unspec := localAddr6 != nil && localAddr6.IP.IsUnspecified()
+	if v4Unspec || v6Unspec {
+		ips, loopback, err := netmon.LocalAddresses()
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 && allowLoopback {
+			// Only include loopback addresses if we have no
+			// interfaces at all to use as endpoints and don't
+			// have a public IPv4 or IPv6 address. This allows
+			// for localhost testing when you're on a plane and
+			// offline, for example.
+			ips = loopback
+		}
+		var port4, port6 uint16
+		if v4Unspec {
+			port4 = c.pconn4.Port()
+		}
+		if v6Unspec {
+			port6 = c.pconn6.Port()
+		}
+		eps = localEndpointAddrPorts(ips, port4, port6)
+	}
+	if !v4Unspec && localAddr4 != nil && c.pconn4.Port() != 0 {
+		// Our local endpoint is bound to a particular address.
+		// Do not offer addresses on other local interfaces.
+		if ap, err := netip.ParseAddrPort(localAddr4.String()); err == nil {
+			eps = append(eps, ap)
+		}
+	}
 	return eps, nil
 }
 

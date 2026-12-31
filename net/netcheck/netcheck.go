@@ -401,6 +401,9 @@ type probe struct {
 }
 
 // probePlan is a set of node probes to run.
+// Both planners skip nodes with STUN disabled. Such probes never send
+// a packet, so a set containing only those probes would wait for the
+// full timeout before falling back to HTTPS.
 // The map key is a descriptive name, only used for tests.
 //
 // The values are logically an unordered set of tests to run concurrently.
@@ -540,6 +543,9 @@ func makeProbePlan(dm *tailcfg.DERPMap, ifState *netmon.State, last *Report, pre
 				do6 = false
 			}
 			n := reg.Nodes[try%len(reg.Nodes)]
+			if n.STUNPort < 0 {
+				continue
+			}
 			prevLatency := cmp.Or(
 				last.RegionLatency[reg.RegionID]*120/100,
 				defaultActiveRetransmitTime)
@@ -576,6 +582,9 @@ func makeProbePlanInitial(dm *tailcfg.DERPMap, ifState *netmon.State) (plan prob
 		var p6 []probe
 		for try := range 3 {
 			n := reg.Nodes[try%len(reg.Nodes)]
+			if n.STUNPort < 0 {
+				continue
+			}
 			delay := time.Duration(try) * defaultInitialRetransmitTime
 			if n.IPv4 != "none" && ((ifState.HaveV4 && nodeMight4(n)) || n.IsTestNode()) {
 				p4 = append(p4, probe{delay: delay, node: n.Name, proto: probeIPv4})

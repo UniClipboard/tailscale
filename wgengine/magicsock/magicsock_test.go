@@ -2191,6 +2191,21 @@ func TestDetermineEndpointsLocalPorts(t *testing.T) {
 				c.pconn6.Close()
 			}
 
+			var initial []netip.AddrPort
+			for _, ep := range tt.want {
+				if tt.name != "loopback_fallback" {
+					initial = append(initial, ep.Addr)
+				}
+			}
+			if got := c.InitialLocalEndpoints(); !slices.Equal(got, initial) {
+				t.Errorf("initial endpoints = %v, want %v", got, initial)
+			}
+			c.SetOnlyTCP443(true)
+			if got := c.InitialLocalEndpoints(); len(got) != 0 {
+				t.Error("TCP-only mode advertised UDP endpoints")
+			}
+			c.SetOnlyTCP443(false)
+
 			got, err := c.determineEndpoints(t.Context())
 			if err != nil {
 				t.Fatalf("determineEndpoints: %v", err)
