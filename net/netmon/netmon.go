@@ -17,12 +17,14 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/feature"
 	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/syncs"
 	"tailscale.com/types/logger"
 	"tailscale.com/util/clientmetric"
 	"tailscale.com/util/eventbus"
 	"tailscale.com/util/set"
+	"tailscale.com/util/singleflight"
 )
 
 // pollWallTimeInterval is how often we check the time to check
@@ -379,8 +381,9 @@ func New(bus *eventbus.Bus, logf logger.Logf) (*Monitor, error) {
 	return newMonitor(bus, logf, false)
 }
 
-// NewForTransport is like New for transports that use PAC only through
-// the registered proxy resolver. Without that resolver it skips WPAD.
+// NewForTransport is like New for transports that resolve proxies through
+// the registered proxy hook and only need the PAC URL for change detection.
+// The initial snapshot may omit the URL until the first background probe ends.
 func NewForTransport(bus *eventbus.Bus, logf logger.Logf) (*Monitor, error) {
 	return newMonitor(bus, logf, true)
 }
@@ -408,7 +411,7 @@ func newMonitor(bus *eventbus.Bus, logf logger.Logf, transportOnly bool) (*Monit
 		return nil, errors.New("newOSMon returned nil, nil")
 	}
 
-	st, err := m.interfaceStateUncached()
+	st, err := getStateForMonitor(tsIfProps.tsIfName(), transportOnly)
 	if err != nil {
 		m.om.Close()
 		return nil, err
@@ -436,7 +439,7 @@ func NewStaticForTransport() *Monitor {
 
 func newStatic(transportOnly bool) *Monitor {
 	m := &Monitor{transportOnly: transportOnly, static: true, ifState: &State{}} // callers expect non-nil
-	if st, err := m.interfaceStateUncached(); err == nil {
+	if st, err := getStateForMonitor(tsIfProps.tsIfName(), transportOnly); err == nil {
 		m.ifState = st
 	}
 	return m
@@ -459,7 +462,7 @@ func (m *Monitor) ProbeLocks() {
 }
 
 func (m *Monitor) interfaceStateUncached() (*State, error) {
-	return getStateForMonitor(tsIfProps.tsIfName(), m.transportOnly)
+	return getStateForMonitor(tsIfProps.tsIfName(), m.transportOnly && !feature.HookProxyFromEnvironment.IsSet())
 }
 
 // GatewayAndSelfIP returns the current network's default gateway, and
@@ -532,7 +535,11 @@ func (m *Monitor) Start() {
 	}
 	m.goroutines.Add(2)
 	go m.pump()
-	go m.debounce()
+	var baseline <-chan singleflight.Result[string]
+	if probe := getPAC; m.transportOnly && probe != nil && m.ifState.AnyInterfaceUp() && feature.HookProxyFromEnvironment.IsSet() {
+		baseline = transportPAC.DoChan(struct{}{}, func() (string, error) { return probe(), nil })
+	}
+	go m.debounce(baseline)
 }
 
 // Close closes the monitor.
@@ -629,10 +636,29 @@ func (m *Monitor) pump() {
 	}
 }
 
+// Share only concurrent initial WPAD calls. Never cache a result across
+// network changes or let a change probe join an earlier initial probe.
+var transportPAC singleflight.Group[struct{}, string]
+
 // debounce calls the callback function with a delay between events
 // and exits when a stop is issued.
-func (m *Monitor) debounce() {
+func (m *Monitor) debounce(baseline <-chan singleflight.Result[string]) {
 	defer m.goroutines.Done()
+	if baseline != nil {
+		// The OS monitor is already subscribed. Leave notifications queued
+		// until we can compare the first change with a complete snapshot.
+		// Do not hold m.mu or block Close on the uncancellable WinHTTP call.
+		select {
+		case <-m.stop:
+			return
+		case result := <-baseline:
+			m.mu.Lock()
+			snapshot := *m.ifState
+			snapshot.PAC = result.Val
+			m.ifState = &snapshot
+			m.mu.Unlock()
+		}
+	}
 	for {
 		var forceCallbacks bool
 		select {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"tailscale.com/feature"
 	"tailscale.com/feature/buildfeatures"
@@ -60,7 +61,68 @@ func TestTransportPAC(t *testing.T) {
 		t.Fatal("missed PAC removal")
 	}
 	proxy = &url.URL{Scheme: "http", Host: "proxy.invalid"}
-	if s := NewStaticForTransport().InterfaceState(); s.HTTPProxy != proxy.String() || calls != 4 {
+	if s := NewStaticForTransport().InterfaceState(); s.HTTPProxy != proxy.String() || calls != 3 {
 		t.Fatal("lost proxy")
+	}
+}
+
+func TestTransportPACBackground(t *testing.T) {
+	if !buildfeatures.HasUseProxy {
+		t.Skip("compiled without proxy support")
+	}
+	restore := feature.HookProxyFromEnvironment.SetForTest(func(*http.Request) (*url.URL, error) { return nil, nil })
+	defer restore()
+	old := getPAC
+	defer func() { getPAC = old }()
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	defer func() {
+		if release != nil {
+			close(release)
+		}
+	}()
+	block := release
+	getPAC = func() string { entered <- struct{}{}; <-block; return "http://pac.invalid/" }
+	bus := eventbus.New()
+	defer bus.Close()
+	open := func() *Monitor {
+		m, err := NewForTransport(bus, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		if !m.InterfaceState().AnyInterfaceUp() {
+			t.Skip("no network")
+		}
+		m.Start()
+		return m
+	}
+	m := open()
+	defer m.Close()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing background probe")
+	}
+	snapshot := m.InterfaceState()
+	other := open()
+	done := make(chan error, 1)
+	go func() { done <- other.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked on PAC")
+	}
+	close(release)
+	release = nil
+	deadline := time.Now().Add(3 * time.Second)
+	for m.InterfaceState().PAC == "" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if m.InterfaceState().PAC != "http://pac.invalid/" || snapshot.PAC != "" || len(entered) != 0 {
+		t.Fatal("incorrect or duplicate baseline")
 	}
 }
