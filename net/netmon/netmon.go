@@ -76,10 +76,11 @@ type Monitor struct {
 	b       *eventbus.Client
 	changed *eventbus.Publisher[ChangeDelta]
 
-	om     osMon         // nil means not supported on this platform; its methods must not be called with mu held
-	change chan bool     // send false to wake poller, true to also force ChangeDeltas be sent
-	stop   chan struct{} // closed on Stop
-	static bool          // static Monitor that doesn't actually monitor
+	om            osMon         // nil means not supported on this platform; its methods must not be called with mu held
+	change        chan bool     // send false to wake poller, true to also force ChangeDeltas be sent
+	stop          chan struct{} // closed on Stop
+	static        bool          // static Monitor that doesn't actually monitor
+	transportOnly bool          // no independent consumer of PAC state
 
 	mu           syncs.Mutex // guards all following fields
 	cbs          set.HandleSet[ChangeFunc]
@@ -375,13 +376,24 @@ func filterRoutableIPs(addrs []netip.Prefix) []netip.Prefix {
 // The returned monitor is inactive until it's started by the Start method.
 // Use RegisterChangeCallback to get notified of network changes.
 func New(bus *eventbus.Bus, logf logger.Logf) (*Monitor, error) {
+	return newMonitor(bus, logf, false)
+}
+
+// NewForTransport is like New for transports that use PAC only through
+// the registered proxy resolver. Without that resolver it skips WPAD.
+func NewForTransport(bus *eventbus.Bus, logf logger.Logf) (*Monitor, error) {
+	return newMonitor(bus, logf, true)
+}
+
+func newMonitor(bus *eventbus.Bus, logf logger.Logf, transportOnly bool) (*Monitor, error) {
 	logf = logger.WithPrefix(logf, "monitor: ")
 	m := &Monitor{
-		logf:     logf,
-		b:        bus.Client("netmon"),
-		change:   make(chan bool, 1),
-		stop:     make(chan struct{}),
-		lastWall: wallTime(),
+		logf:          logf,
+		transportOnly: transportOnly,
+		b:             bus.Client("netmon"),
+		change:        make(chan bool, 1),
+		stop:          make(chan struct{}),
+		lastWall:      wallTime(),
 	}
 	m.changed = eventbus.Publish[ChangeDelta](m.b)
 
@@ -414,7 +426,16 @@ func New(bus *eventbus.Bus, logf logger.Logf) (*Monitor, error) {
 // It doesn't fail if the network state can't be read, such as in sandboxes
 // without netlink access. The snapshot is then empty.
 func NewStatic() *Monitor {
-	m := &Monitor{static: true, ifState: &State{}} // callers expect non-nil
+	return newStatic(false)
+}
+
+// NewStaticForTransport takes a snapshot with the PAC policy of NewForTransport.
+func NewStaticForTransport() *Monitor {
+	return newStatic(true)
+}
+
+func newStatic(transportOnly bool) *Monitor {
+	m := &Monitor{transportOnly: transportOnly, static: true, ifState: &State{}} // callers expect non-nil
 	if st, err := m.interfaceStateUncached(); err == nil {
 		m.ifState = st
 	}
@@ -438,7 +459,7 @@ func (m *Monitor) ProbeLocks() {
 }
 
 func (m *Monitor) interfaceStateUncached() (*State, error) {
-	return getState(tsIfProps.tsIfName())
+	return getStateForMonitor(tsIfProps.tsIfName(), m.transportOnly)
 }
 
 // GatewayAndSelfIP returns the current network's default gateway, and

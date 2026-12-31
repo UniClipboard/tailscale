@@ -589,6 +589,10 @@ var getPAC func() string
 //
 // optTSInterfaceName is the name of the Tailscale interface, if known.
 func getState(optTSInterfaceName string) (*State, error) {
+	return getStateForMonitor(optTSInterfaceName, false)
+}
+
+func getStateForMonitor(optTSInterfaceName string, transportOnly bool) (*State, error) {
 	s := &State{
 		InterfaceIPs: make(map[string][]netip.Prefix),
 		Interface:    make(map[string]Interface),
@@ -635,12 +639,16 @@ func getState(optTSInterfaceName string) (*State, error) {
 		if err != nil {
 			return nil, err
 		}
-		if proxyFromEnv, ok := feature.HookProxyFromEnvironment.GetOk(); ok {
+		proxyFromEnv, ok := feature.HookProxyFromEnvironment.GetOk()
+		if ok {
 			if u, err := proxyFromEnv(req); err == nil && u != nil {
 				s.HTTPProxy = u.String()
 			}
 		}
-		if getPAC != nil {
+		// A transport without a registered proxy resolver has no consumer
+		// for PAC changes. Never suppress discovery for general monitors
+		// or when the resolver is registered, even if this URL is direct.
+		if getPAC != nil && (!transportOnly || ok) {
 			s.PAC = getPAC()
 		}
 	}
