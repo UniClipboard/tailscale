@@ -1440,6 +1440,13 @@ func TestProbePlanDisabledSTUN(t *testing.T) {
 			disabled := &tailcfg.DERPNode{Name: "off", RegionID: 1, STUNPort: -1, IPv4: "192.0.2.1", IPv6: "2001:db8::1"}
 			reg := &tailcfg.DERPRegion{RegionID: 1, Nodes: []*tailcfg.DERPNode{disabled}}
 			dm := &tailcfg.DERPMap{Regions: map[tailcfg.DERPRegionID]*tailcfg.DERPRegion{1: reg}}
+			if !skipDisabledSTUN {
+				// Preserve the previous fallback schedule on other platforms.
+				if got := makeProbePlan(dm, state, tc.last, 1); len(got) != 2 {
+					t.Fatalf("changed probe schedule: %v", got)
+				}
+				return
+			}
 			if got := makeProbePlan(dm, state, tc.last, 1); len(got) != 0 {
 				t.Fatalf("disabled STUN left %d sets", len(got))
 			}

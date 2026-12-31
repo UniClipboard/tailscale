@@ -400,10 +400,13 @@ type probe struct {
 	wait time.Duration
 }
 
+// A probe for a disabled node never sends a packet. A set containing
+// only these probes delays the HTTPS fallback until the STUN timeout.
+// Limit the fast path to measured platforms. On macOS, immediate fallback
+// coincided with 5-6 second first-packet stalls during relay startup.
+const skipDisabledSTUN = runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android"
+
 // probePlan is a set of node probes to run.
-// Both planners skip nodes with STUN disabled. Such probes never send
-// a packet, so a set containing only those probes would wait for the
-// full timeout before falling back to HTTPS.
 // The map key is a descriptive name, only used for tests.
 //
 // The values are logically an unordered set of tests to run concurrently.
@@ -543,7 +546,7 @@ func makeProbePlan(dm *tailcfg.DERPMap, ifState *netmon.State, last *Report, pre
 				do6 = false
 			}
 			n := reg.Nodes[try%len(reg.Nodes)]
-			if n.STUNPort < 0 {
+			if skipDisabledSTUN && n.STUNPort < 0 {
 				continue
 			}
 			prevLatency := cmp.Or(
@@ -582,7 +585,7 @@ func makeProbePlanInitial(dm *tailcfg.DERPMap, ifState *netmon.State) (plan prob
 		var p6 []probe
 		for try := range 3 {
 			n := reg.Nodes[try%len(reg.Nodes)]
-			if n.STUNPort < 0 {
+			if skipDisabledSTUN && n.STUNPort < 0 {
 				continue
 			}
 			delay := time.Duration(try) * defaultInitialRetransmitTime
