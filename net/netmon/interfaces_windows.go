@@ -270,7 +270,7 @@ func getPACWindows() string {
 			return "" // Issue 2357: invalid URL "\n" from winhttp; ignoring
 		}
 		if _, err := url.Parse(s); err != nil {
-			log.Printf("getPACWindows: invalid URL %q from winhttp; ignoring", s)
+			log.Printf("getPACWindows: ignoring invalid URL from winhttp")
 			return ""
 		}
 		return s

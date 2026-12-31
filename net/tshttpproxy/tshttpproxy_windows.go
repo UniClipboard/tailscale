@@ -80,9 +80,6 @@ func proxyFromWinHTTPOrCache(req *http.Request) (*url.URL, error) {
 			metricSuccess.Add(1)
 			cachedProxy.Lock()
 			defer cachedProxy.Unlock()
-			if was, now := fmt.Sprint(cachedProxy.val), fmt.Sprint(res.proxy); was != now {
-				log.Printf("tshttpproxy: winhttp: updating cached proxy setting from %v to %v", was, now)
-			}
 			cachedProxy.val = res.proxy
 			return res.proxy, nil
 		}
@@ -100,10 +97,10 @@ func proxyFromWinHTTPOrCache(req *http.Request) (*url.URL, error) {
 		if err == windows.ERROR_INVALID_PARAMETER {
 			metricErrInvalidParameters.Add(1)
 			setNoProxyUntil(10 * time.Second)
-			proxyErrorf("tshttpproxy: winhttp: GetProxyForURL(%q): ERROR_INVALID_PARAMETER [unexpected]", urlStr)
+			proxyErrorf("tshttpproxy: winhttp: GetProxyForURL: ERROR_INVALID_PARAMETER [unexpected]")
 			return nil, nil
 		}
-		proxyErrorf("tshttpproxy: winhttp: GetProxyForURL(%q): %v/%#v", urlStr, err, err)
+		proxyErrorf("tshttpproxy: winhttp: GetProxyForURL failed (%T)", err)
 		if err == syscall.Errno(ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT) {
 			metricErrDownloadScript.Add(1)
 			setNoProxyUntil(10 * time.Second)
@@ -115,7 +112,7 @@ func proxyFromWinHTTPOrCache(req *http.Request) (*url.URL, error) {
 		metricErrTimeout.Add(1)
 		cachedProxy.Lock()
 		defer cachedProxy.Unlock()
-		proxyErrorf("tshttpproxy: winhttp: GetProxyForURL(%q): timeout; using cached proxy %v", urlStr, cachedProxy.val)
+		proxyErrorf("tshttpproxy: winhttp: GetProxyForURL timeout, using cached proxy")
 		return cachedProxy.val, nil
 	}
 }
@@ -135,7 +132,7 @@ func proxyFromWinHTTP(ctx context.Context, urlStr string) (proxy *url.URL, err e
 	v, err := whi.GetProxyForURL(urlStr)
 	td := time.Since(t0).Round(time.Millisecond)
 	if err := ctx.Err(); err != nil {
-		log.Printf("tshttpproxy: winhttp: context canceled, ignoring GetProxyForURL(%q) after %v", urlStr, td)
+		log.Printf("tshttpproxy: winhttp: context canceled, ignoring GetProxyForURL after %v", td)
 		return nil, err
 	}
 	if err != nil {

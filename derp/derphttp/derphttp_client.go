@@ -1010,7 +1010,7 @@ func (c *Client) dialNodeUsingProxy(ctx context.Context, n *tailcfg.DERPNode, pr
 	if buildfeatures.HasUseProxy {
 		if getAuthHeader, ok := feature.HookProxyGetAuthHeader.GetOk(); ok {
 			if v, err := getAuthHeader(pu); err != nil {
-				c.logf("derphttp: error getting proxy auth header for %v: %v", proxyURL, err)
+				c.logf("derphttp: proxy auth header unavailable (%T)", err)
 			} else if v != "" {
 				authHeader = fmt.Sprintf("Proxy-Authorization: %s\r\n", v)
 			}
@@ -1030,10 +1030,10 @@ func (c *Client) dialNodeUsingProxy(ctx context.Context, n *tailcfg.DERPNode, pr
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		c.logf("derphttp: CONNECT dial to %s: %v", target, err)
+		c.logf("derphttp: CONNECT dial failed (%T)", err)
 		return nil, err
 	}
-	c.logf("derphttp: CONNECT dial to %s: %v", target, res.Status)
+	c.logf("derphttp: CONNECT status %d", res.StatusCode)
 	if res.StatusCode != 200 {
 		return nil, fmt.Errorf("invalid response status from HTTP proxy %s on CONNECT to %s: %v", pu, target, res.Status)
 	}

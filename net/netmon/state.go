@@ -362,10 +362,10 @@ func (s *State) String() string {
 		sb.WriteString(" expensive")
 	}
 	if s.HTTPProxy != "" {
-		fmt.Fprintf(&sb, " httpproxy=%s", s.HTTPProxy)
+		sb.WriteString(" httpproxy=configured")
 	}
 	if s.PAC != "" {
-		fmt.Fprintf(&sb, " pac=%s", s.PAC)
+		sb.WriteString(" pac=configured")
 	}
 	fmt.Fprintf(&sb, " v4=%v v6=%v}", s.HaveV4, s.HaveV6)
 	return sb.String()
@@ -472,10 +472,10 @@ func (s *State) InterfaceDiff(s2 *State) string {
 		diffs = append(diffs, fmt.Sprintf("DefaultRoute: %q->%q", s.DefaultRouteInterface, s2.DefaultRouteInterface))
 	}
 	if s.HTTPProxy != s2.HTTPProxy {
-		diffs = append(diffs, fmt.Sprintf("HTTPProxy: %q->%q", s.HTTPProxy, s2.HTTPProxy))
+		diffs = append(diffs, "HTTPProxy changed")
 	}
 	if s.PAC != s2.PAC {
-		diffs = append(diffs, fmt.Sprintf("PAC: %q->%q", s.PAC, s2.PAC))
+		diffs = append(diffs, "PAC changed")
 	}
 	if len(s.Interface) != len(s2.Interface) {
 		diffs = append(diffs, fmt.Sprintf("numInterfaces: %d->%d", len(s.Interface), len(s2.Interface)))

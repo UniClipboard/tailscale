@@ -8,7 +8,6 @@ package tshttpproxy
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
-	"tailscale.com/util/mak"
 )
 
 // InvalidateCache invalidates the package-level cache for ProxyFromEnvironment.
@@ -116,12 +114,12 @@ func SetSelfProxy(addrs ...string) {
 	for _, addr := range addrs {
 		normAddr := normalizeHostPort(addr)
 		if normHTTP != "" && normHTTP == normAddr {
-			log.Printf("tshttpproxy: skipping HTTP_PROXY pointing to self: %q", addr)
+			log.Printf("tshttpproxy: skipping HTTP_PROXY pointing to self")
 			config.HTTPProxy = ""
 			normHTTP = ""
 		}
 		if normHTTPS != "" && normHTTPS == normAddr {
-			log.Printf("tshttpproxy: skipping HTTPS_PROXY pointing to self: %q", addr)
+			log.Printf("tshttpproxy: skipping HTTPS_PROXY pointing to self")
 			config.HTTPSProxy = ""
 			normHTTPS = ""
 		}
@@ -136,33 +134,12 @@ func SetSelfProxy(addrs ...string) {
 // For example, WPAD PAC files on Windows.
 var sysProxyFromEnv func(*http.Request) (*url.URL, error)
 
-// These variables track whether we've printed a log message for a given proxy
-// URL; we only print them once to avoid log spam.
-var (
-	logMessageMu      sync.Mutex
-	logMessagePrinted map[string]bool
-)
-
 // ProxyFromEnvironment is like the standard library's http.ProxyFromEnvironment
 // but additionally does OS-specific proxy lookups if the environment variables
 // alone don't specify a proxy.
-func ProxyFromEnvironment(req *http.Request) (ret *url.URL, _ error) {
-	defer func() {
-		if ret == nil {
-			return
-		}
-
-		ss := ret.String()
-
-		logMessageMu.Lock()
-		defer logMessageMu.Unlock()
-		if logMessagePrinted[ss] {
-			return
-		}
-		log.Printf("tshttpproxy: using proxy %q for URL: %q", ss, req.URL.String())
-		mak.Set(&logMessagePrinted, ss, true)
-	}()
-
+func ProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	// Proxy URLs can contain credentials. Do not retain them for log
+	// deduplication or include them in request diagnostics.
 	localProxyFunc := getProxyFunc()
 	u, err := localProxyFunc(req.URL)
 	if u != nil && err == nil {
@@ -217,7 +194,7 @@ func SetTransportGetProxyConnectHeader(tr *http.Transport) {
 	tr.GetProxyConnectHeader = func(ctx context.Context, proxyURL *url.URL, target string) (http.Header, error) {
 		v, err := GetAuthHeader(proxyURL)
 		if err != nil {
-			log.Printf("failed to get proxy Auth header for %v; ignoring: %v", proxyURL, err)
+			log.Printf("tshttpproxy: proxy authorization unavailable (%T)", err)
 			return nil, nil
 		}
 		if v == "" {
@@ -226,12 +203,7 @@ func SetTransportGetProxyConnectHeader(tr *http.Transport) {
 		return http.Header{proxyAuthHeader: []string{v}}, nil
 	}
 	tr.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, connectReq *http.Request, res *http.Response) error {
-		auth := connectReq.Header.Get(proxyAuthHeader)
-		const truncLen = 20
-		if len(auth) > truncLen {
-			auth = fmt.Sprintf("%s...(%d total bytes)", auth[:truncLen], len(auth))
-		}
-		log.Printf("tshttpproxy: CONNECT response from %v for target %q (auth %q): %v", proxyURL, connectReq.Host, auth, res.Status)
+		log.Printf("tshttpproxy: CONNECT response status %d", res.StatusCode)
 		return nil
 	}
 }
