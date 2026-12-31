@@ -52,6 +52,11 @@ func isProblematicInterface(nif *net.Interface) bool {
 	return false
 }
 
+// addressReader returns a fresh address lookup for one interface walk.
+// On Windows each Interface.Addrs call enumerates all adapters, so use
+// one bulk read. Do not keep the snapshot on Interface or across walks.
+var addressReader = func() func(Interface) ([]net.Addr, error) { return Interface.Addrs }
+
 // LocalAddresses returns the machine's IP addresses, separated by
 // whether they're loopback addresses. If there are no regular addresses
 // it will return any IPv4 linklocal or IPv6 unique local addresses because we
@@ -63,6 +68,7 @@ func LocalAddresses() (regular, loopback []netip.Addr, err error) {
 		return nil, nil, err
 	}
 	var regular4, regular6, linklocal4, ula6 []netip.Addr
+	readAddrs := addressReader()
 	for _, iface := range ifaces {
 		stdIf := iface.Interface
 		if !isUp(stdIf) || isProblematicInterface(stdIf) {
@@ -73,7 +79,7 @@ func LocalAddresses() (regular, loopback []netip.Addr, err error) {
 		}
 		ifcIsLoopback := isLoopback(stdIf)
 
-		addrs, err := iface.Addrs()
+		addrs, err := readAddrs(iface)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -193,8 +199,9 @@ func ForeachInterfaceAddress(fn func(Interface, netip.Prefix)) error {
 // all its addresses. The IPPrefix's IP is the IP address assigned to
 // the interface, and Bits are the subnet mask.
 func (ifaces InterfaceList) ForeachInterfaceAddress(fn func(Interface, netip.Prefix)) error {
+	readAddrs := addressReader()
 	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
+		addrs, err := readAddrs(iface)
 		if err != nil {
 			return err
 		}
@@ -228,8 +235,9 @@ func ForeachInterface(fn func(Interface, []netip.Prefix)) error {
 // all its addresses. The IPPrefix's IP is the IP address assigned to
 // the interface, and Bits are the subnet mask.
 func (ifaces InterfaceList) ForeachInterface(fn func(Interface, []netip.Prefix)) error {
+	readAddrs := addressReader()
 	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
+		addrs, err := readAddrs(iface)
 		if err != nil {
 			return err
 		}

@@ -5,8 +5,10 @@ package netmon
 
 import (
 	"log"
+	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -26,6 +28,7 @@ const (
 var wintunInterfaceGUID = must.Get(windows.GUIDFromString(tsconst.WintunInterfaceGUID))
 
 func init() {
+	addressReader = windowsAddressReader
 	likelyHomeRouterIP = likelyHomeRouterIPWindows
 	if buildfeatures.HasUseProxy {
 		getPAC = getPACWindows
@@ -284,4 +287,54 @@ func getPACWindows() string {
 	}
 	log.Printf("getPACWindows: %T=%v", e, e) // syscall.Errno=0x....
 	return ""
+}
+
+// windowsAddressReader asks for unicast and anycast addresses, without
+// DNS or multicast data. Use the same interface index
+// selection as net.Interface.Addrs. Fall back to the standard lookup on
+// missing adapters, changes between snapshots or unsupported addresses.
+func windowsAddressReader() func(Interface) ([]net.Addr, error) {
+	if altNetInterfaces != nil {
+		return Interface.Addrs
+	}
+	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludePrefix|winipcfg.GAAFlagSkipDNSServer|winipcfg.GAAFlagSkipMulticast)
+	if err != nil {
+		return Interface.Addrs
+	}
+	byIndex := make(map[int]*winipcfg.IPAdapterAddresses, len(adapters))
+	for _, a := range adapters {
+		index := a.IfIndex
+		if index == 0 {
+			index = a.IPv6IfIndex
+		}
+		if _, duplicate := byIndex[int(index)]; duplicate {
+			return Interface.Addrs
+		}
+		byIndex[int(index)] = a
+	}
+	return func(i Interface) ([]net.Addr, error) {
+		if i.AltAddrs != nil || i.Interface == nil {
+			return i.Addrs()
+		}
+		a := byIndex[i.Index]
+		if a == nil || a.FriendlyName() != i.Name {
+			return i.Addrs()
+		}
+		var out []net.Addr
+		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
+			ip := u.Address.IP()
+			if ip == nil {
+				return i.Addrs()
+			}
+			out = append(out, &net.IPNet{IP: slices.Clone(ip).To16(), Mask: net.CIDRMask(int(u.OnLinkPrefixLength), 8*len(ip))})
+		}
+		for c := a.FirstAnycastAddress; c != nil; c = c.Next {
+			ip := c.Address.IP()
+			if ip == nil {
+				return i.Addrs()
+			}
+			out = append(out, &net.IPAddr{IP: slices.Clone(ip).To16()})
+		}
+		return out, nil
+	}
 }

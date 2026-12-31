@@ -402,9 +402,9 @@ type probe struct {
 
 // A probe for a disabled node never sends a packet. A set containing
 // only these probes delays the HTTPS fallback until the STUN timeout.
-// Limit the fast path to measured platforms. On macOS, immediate fallback
+// Limit the fast path to measured platforms. On macOS and Windows, early fallback
 // coincided with 5-6 second first-packet stalls during relay startup.
-const skipDisabledSTUN = runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "android"
+const skipDisabledSTUN = runtime.GOOS == "linux" || runtime.GOOS == "android"
 
 // probePlan is a set of node probes to run.
 // The map key is a descriptive name, only used for tests.
